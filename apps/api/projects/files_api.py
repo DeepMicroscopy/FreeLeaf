@@ -13,7 +13,7 @@ from core.session import get_current_user
 
 from .authz import get_authorized_project, require_role
 from .content_validation import InvalidFileContentError, validate_file_content
-from .models import FileType, ProjectFile, Role, touch_project
+from .models import FileType, ProjectFile, ProjectSettings, Role, touch_project
 from .paths import InvalidPathError, guess_file_type, normalize_path
 
 router = Router(auth=SessionAuth())
@@ -281,6 +281,17 @@ def rename_file(request, project_id: uuid.UUID, file_id: uuid.UUID, payload: Fil
                 for d in descendants:
                     d.path = new_path + d.path[len(f.path):]
                 ProjectFile.objects.bulk_update(descendants, ["path"])
+            # The compiler is pointed at ProjectSettings.main_doc_path, so a
+            # rename/move of the main doc (or a folder containing it) must
+            # carry it along or the next compile looks for the old name.
+            settings_row, _ = ProjectSettings.objects.get_or_create(project=project)
+            main = settings_row.main_doc_path
+            if main == f.path:
+                settings_row.main_doc_path = new_path
+                settings_row.save(update_fields=["main_doc_path"])
+            elif f.type == FileType.FOLDER and main.startswith(old_prefix):
+                settings_row.main_doc_path = new_path + main[len(f.path):]
+                settings_row.save(update_fields=["main_doc_path"])
             f.path = new_path
             f.save(update_fields=["path", "updated_at"])
     except IntegrityError as exc:
