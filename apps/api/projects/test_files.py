@@ -118,6 +118,35 @@ class FileTreeTests(ApiTestCase):
         self.assertIn("assets/plot.tex", files)
         self.assertNotIn("figures/plot.tex", files)
 
+    def test_renaming_main_doc_updates_main_doc_path(self):
+        files = self.owner.get(f"/api/projects/{self.project_id}/files").json()
+        main = next(f for f in files if f["path"] == "main.tex")
+        rename = patch_json(self.owner, f"/api/projects/{self.project_id}/files/{main['id']}", {"path": "paper.tex"})
+        self.assertEqual(rename.status_code, 200)
+        settings = self.owner.get(f"/api/projects/{self.project_id}/settings").json()
+        self.assertEqual(settings["main_doc_path"], "paper.tex")
+
+    def test_moving_folder_containing_main_doc_updates_main_doc_path(self):
+        folder = post_json(self.owner, f"/api/projects/{self.project_id}/folders", {"path": "src"})
+        child = post_json(
+            self.owner, f"/api/projects/{self.project_id}/files", {"path": "src/main.tex", "content": "x"}
+        )
+        self.owner.patch(
+            f"/api/projects/{self.project_id}/settings",
+            data=json.dumps({"main_doc_path": "src/main.tex"}),
+            content_type="application/json",
+        )
+        self.assertEqual(child.status_code, 200)
+        patch_json(self.owner, f"/api/projects/{self.project_id}/files/{folder.json()['id']}", {"path": "tex"})
+        settings = self.owner.get(f"/api/projects/{self.project_id}/settings").json()
+        self.assertEqual(settings["main_doc_path"], "tex/main.tex")
+
+    def test_renaming_other_file_leaves_main_doc_path(self):
+        other = post_json(self.owner, f"/api/projects/{self.project_id}/files", {"path": "a.tex", "content": "x"})
+        patch_json(self.owner, f"/api/projects/{self.project_id}/files/{other.json()['id']}", {"path": "b.tex"})
+        settings = self.owner.get(f"/api/projects/{self.project_id}/settings").json()
+        self.assertEqual(settings["main_doc_path"], "main.tex")
+
     def test_delete_folder_cascades(self):
         post_json(self.owner, f"/api/projects/{self.project_id}/folders", {"path": "figures"})
         child = post_json(

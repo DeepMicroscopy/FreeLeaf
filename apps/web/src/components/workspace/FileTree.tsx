@@ -209,7 +209,7 @@ export function FileTree() {
         body: { path: newPath },
       });
       if (error) throw new Error();
-      await refreshFiles();
+      await Promise.all([refreshFiles(), refreshMainDocPath()]);
     } catch {
       show("Could not rename — that name may already be taken.", "error");
     }
@@ -289,7 +289,7 @@ async function uploadFiles(fileList: FileList | File[], targetFolder = "") {
         body: { path: newPath },
       });
       if (error) throw new Error(errorMessage(error, "That name may already be taken."));
-      await refreshFiles();
+      await Promise.all([refreshFiles(), refreshMainDocPath()]);
     } catch (e) {
       show(`Could not move "${name}": ${e instanceof Error ? e.message : "unknown error"}`, "error");
     }
