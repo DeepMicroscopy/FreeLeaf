@@ -13,7 +13,7 @@ from core.session import get_current_user
 
 from .authz import get_authorized_project, require_role
 from .content_validation import InvalidFileContentError, validate_file_content
-from .models import FileType, ProjectFile, Role, touch_project
+from .models import FileType, ProjectFile, ProjectSettings, Role, touch_project
 from .paths import InvalidPathError, guess_file_type, normalize_path
 
 router = Router(auth=SessionAuth())
@@ -261,6 +261,14 @@ class FileRenameIn(Schema):
     path: str
 
 
+def _remap_setting_path(old_path: str, new_path: str, candidate: str | None) -> str | None:
+    if candidate == old_path:
+        return new_path
+    if candidate is not None and candidate.startswith(old_path + "/"):
+        return new_path + candidate[len(old_path):]
+    return candidate
+
+
 @router.patch("/projects/{project_id}/files/{file_id}", response=ProjectFileOut)
 def rename_file(request, project_id: uuid.UUID, file_id: uuid.UUID, payload: FileRenameIn):
     user = get_current_user(request)
@@ -273,7 +281,8 @@ def rename_file(request, project_id: uuid.UUID, file_id: uuid.UUID, payload: Fil
     except InvalidPathError as exc:
         raise HttpError(400, str(exc)) from exc
 
-    old_prefix = f.path + "/"
+    old_path = f.path
+    old_prefix = old_path + "/"
     try:
         with transaction.atomic():
             if f.type == FileType.FOLDER:
@@ -283,6 +292,25 @@ def rename_file(request, project_id: uuid.UUID, file_id: uuid.UUID, payload: Fil
                 ProjectFile.objects.bulk_update(descendants, ["path"])
             f.path = new_path
             f.save(update_fields=["path", "updated_at"])
+
+            # ProjectSettings.main_doc_path/central_bib_path are plain path
+            # strings, not FKs to ProjectFile — so a rename leaves them
+            # pointing at nothing unless we follow it here. Otherwise the
+            # next compile fails looking for a file that no longer exists,
+            # and the Settings dropdown has no way to fix it back (its
+            # options list only ever shows *current* paths).
+            settings_row, _ = ProjectSettings.objects.get_or_create(project=project)
+            new_main = _remap_setting_path(old_path, new_path, settings_row.main_doc_path)
+            new_bib = _remap_setting_path(old_path, new_path, settings_row.central_bib_path)
+            update_fields = []
+            if new_main != settings_row.main_doc_path:
+                settings_row.main_doc_path = new_main
+                update_fields.append("main_doc_path")
+            if new_bib != settings_row.central_bib_path:
+                settings_row.central_bib_path = new_bib
+                update_fields.append("central_bib_path")
+            if update_fields:
+                settings_row.save(update_fields=update_fields)
     except IntegrityError as exc:
         raise HttpError(409, "A file already exists at that path.") from exc
     touch_project(project, user)

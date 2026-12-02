@@ -118,6 +118,42 @@ class FileTreeTests(ApiTestCase):
         self.assertIn("assets/plot.tex", files)
         self.assertNotIn("figures/plot.tex", files)
 
+    def test_renaming_the_main_document_updates_settings(self):
+        files = self.owner.get(f"/api/projects/{self.project_id}/files").json()
+        main_tex_id = next(f for f in files if f["path"] == "main.tex")["id"]
+
+        rename = patch_json(
+            self.owner, f"/api/projects/{self.project_id}/files/{main_tex_id}", {"path": "paper.tex"}
+        )
+        self.assertEqual(rename.status_code, 200)
+
+        settings = self.owner.get(f"/api/projects/{self.project_id}/settings").json()
+        self.assertEqual(settings["main_doc_path"], "paper.tex")
+
+    def test_renaming_a_folder_updates_main_doc_path_inside_it(self):
+        folder = post_json(self.owner, f"/api/projects/{self.project_id}/folders", {"path": "chapters"})
+        files = self.owner.get(f"/api/projects/{self.project_id}/files").json()
+        main_tex_id = next(f for f in files if f["path"] == "main.tex")["id"]
+        patch_json(self.owner, f"/api/projects/{self.project_id}/files/{main_tex_id}", {"path": "chapters/main.tex"})
+
+        rename = patch_json(
+            self.owner, f"/api/projects/{self.project_id}/files/{folder.json()['id']}", {"path": "sections"}
+        )
+        self.assertEqual(rename.status_code, 200)
+
+        settings = self.owner.get(f"/api/projects/{self.project_id}/settings").json()
+        self.assertEqual(settings["main_doc_path"], "sections/main.tex")
+
+    def test_renaming_an_unrelated_file_leaves_main_doc_path_alone(self):
+        post_json(self.owner, f"/api/projects/{self.project_id}/files", {"path": "notes.tex", "content": "x"})
+        files = self.owner.get(f"/api/projects/{self.project_id}/files").json()
+        notes_id = next(f for f in files if f["path"] == "notes.tex")["id"]
+
+        patch_json(self.owner, f"/api/projects/{self.project_id}/files/{notes_id}", {"path": "renamed.tex"})
+
+        settings = self.owner.get(f"/api/projects/{self.project_id}/settings").json()
+        self.assertEqual(settings["main_doc_path"], "main.tex")
+
     def test_delete_folder_cascades(self):
         post_json(self.owner, f"/api/projects/{self.project_id}/folders", {"path": "figures"})
         child = post_json(

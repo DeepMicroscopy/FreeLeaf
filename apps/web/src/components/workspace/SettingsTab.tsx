@@ -118,6 +118,13 @@ export function SettingsTab() {
 
   const bibFiles = files.filter((f) => f.type === "bib");
   const texFiles = files.filter((f) => f.type === "tex");
+  // The <select>'s value must always match one of its <option>s, or the
+  // browser silently falls back to whichever option is first in the DOM —
+  // which can look selected without being selected, so choosing the
+  // actually-current file fires no onChange and the setting can't be fixed.
+  // Can legitimately happen if main_doc_path points at a file that's since
+  // been deleted (a rename itself no longer causes this — see files_api.py).
+  const mainDocMissing = texFiles.length > 0 && !texFiles.some((f) => f.path === settings.main_doc_path);
 
   return (
     <div className={styles.root}>
@@ -150,7 +157,12 @@ export function SettingsTab() {
             disabled={!canWrite || saving}
             onChange={(e) => save({ main_doc_path: e.target.value })}
           >
-            {texFiles.length === 0 && <option value={settings.main_doc_path}>{settings.main_doc_path}</option>}
+            {(texFiles.length === 0 || mainDocMissing) && (
+              <option value={settings.main_doc_path}>
+                {settings.main_doc_path}
+                {mainDocMissing ? " (missing)" : ""}
+              </option>
+            )}
             {texFiles.map((f) => (
               <option key={f.id} value={f.path}>
                 {f.path}

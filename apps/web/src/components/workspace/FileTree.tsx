@@ -210,6 +210,10 @@ export function FileTree() {
       });
       if (error) throw new Error();
       await refreshFiles();
+      // Renaming the main document (or central bibliography) moves its
+      // settings pointer along with it server-side — pick that up here too,
+      // not just on next full reload.
+      await refreshMainDocPath();
     } catch {
       show("Could not rename — that name may already be taken.", "error");
     }
