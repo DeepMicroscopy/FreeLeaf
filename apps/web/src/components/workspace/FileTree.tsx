@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { useToast } from "../ui/Toast";
+import { useBibliography } from "../../lib/bibliography";
 import { useWorkspace } from "../../lib/workspace";
 import type { ProjectFileOut } from "../../lib/workspace";
 import { FILE_SIZE_WARN_BYTES } from "./fileSize";
@@ -56,6 +57,7 @@ function errorMessage(error: unknown, fallback: string): string {
 export function FileTree() {
   const { projectId, files, refreshFiles, selectedFileId, selectFile, canWrite, mainDocPath, refreshMainDocPath } =
     useWorkspace();
+  const { centralFileId } = useBibliography();
   const { show } = useToast();
 
   const tree = useMemo(() => buildTree(files), [files]);
@@ -221,8 +223,26 @@ export function FileTree() {
 
   async function handleDelete(node: TreeNode) {
     if (!node.file) return;
-    const label = node.file.type === "folder" ? "folder and everything inside it" : "file";
-    if (!window.confirm(`Delete "${node.name}" (${label})? This can't be undone.`)) return;
+    const isFolder = node.file.type === "folder";
+    const label = isFolder ? "folder and everything inside it" : "file";
+
+    // Neither of these actually blocks the delete (consistent with how
+    // destructive actions work elsewhere here, e.g. deleting the whole
+    // project) — just makes sure the consequence is seen before it happens,
+    // since both are otherwise silent: the main document just starts
+    // failing to compile, and the central .bib gets quietly replaced with a
+    // new, empty one the next time the Library tab opens (bibliography_api.py).
+    const centralBibPath = files.find((f) => f.id === centralFileId)?.path ?? null;
+    const isOrContains = (targetPath: string | null) =>
+      !!targetPath && (targetPath === node.path || (isFolder && targetPath.startsWith(node.path + "/")));
+    let warning = "";
+    if (isOrContains(mainDocPath)) {
+      warning = " This is the project's main document — compiling will break until you set a different one in Settings.";
+    } else if (isOrContains(centralBibPath)) {
+      warning = " This is the project's central bibliography — it'll be replaced with a new, empty one next time the Library tab opens.";
+    }
+
+    if (!window.confirm(`Delete "${node.name}" (${label})?${warning} This can't be undone.`)) return;
     try {
       await api.DELETE("/api/projects/{project_id}/files/{file_id}", {
         params: { path: { project_id: projectId, file_id: node.file.id } },
