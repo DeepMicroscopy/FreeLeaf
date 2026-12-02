@@ -57,6 +57,33 @@ class BibliographyBootstrapTests(ApiTestCase):
         self.assertEqual(response.json()["path"], "mylib.bib")
         self.assertEqual(ProjectFile.objects.filter(project_id=self.project_id, type="bib").count(), 1)
 
+    def test_renaming_the_central_bib_file_does_not_orphan_it(self):
+        # Establish references.bib as the central file, with real content.
+        self.owner.get(f"/api/projects/{self.project_id}/bibliography")
+        files = self.owner.get(f"/api/projects/{self.project_id}/files").json()
+        bib = next(f for f in files if f["path"] == "references.bib")
+        self.owner.put(
+            f"/api/projects/{self.project_id}/files/{bib['id']}/content",
+            data=json.dumps({"content": "@article{x, title={Real entry}}"}),
+            content_type="application/json",
+        )
+
+        rename = self.owner.patch(
+            f"/api/projects/{self.project_id}/files/{bib['id']}",
+            data=json.dumps({"path": "sources.bib"}),
+            content_type="application/json",
+        )
+        self.assertEqual(rename.status_code, 200)
+
+        # Reopening the Library tab must reconnect to the *same*, renamed
+        # file — not bootstrap a second, empty one at the old path.
+        response = self.owner.get(f"/api/projects/{self.project_id}/bibliography")
+        body = response.json()
+        self.assertEqual(body["path"], "sources.bib")
+        self.assertEqual(body["file_id"], bib["id"])
+        self.assertEqual(ProjectFile.objects.filter(project_id=self.project_id, type="bib").count(), 1)
+        self.assertEqual(storage.get_object(ProjectFile.objects.get(id=bib["id"]).storage_key), b"@article{x, title={Real entry}}")
+
     def test_requires_login(self):
         response = Client().get(f"/api/projects/{self.project_id}/bibliography")
         self.assertEqual(response.status_code, 401)

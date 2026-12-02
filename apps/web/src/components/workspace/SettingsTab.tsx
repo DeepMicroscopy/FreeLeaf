@@ -125,6 +125,7 @@ export function SettingsTab() {
   // Can legitimately happen if main_doc_path points at a file that's since
   // been deleted (a rename itself no longer causes this — see files_api.py).
   const mainDocMissing = texFiles.length > 0 && !texFiles.some((f) => f.path === settings.main_doc_path);
+  const bibPathMissing = !!settings.central_bib_path && !bibFiles.some((f) => f.path === settings.central_bib_path);
 
   return (
     <div className={styles.root}>
@@ -194,6 +195,9 @@ export function SettingsTab() {
             onChange={(e) => save({ central_bib_path: e.target.value || null })}
           >
             {bibFiles.length === 0 && <option value="">No .bib files in this project</option>}
+            {bibPathMissing && (
+              <option value={settings.central_bib_path ?? ""}>{settings.central_bib_path} (missing)</option>
+            )}
             {bibFiles.map((f) => (
               <option key={f.id} value={f.path}>
                 {f.path}
