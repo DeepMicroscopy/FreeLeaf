@@ -5,6 +5,8 @@ import * as Y from "yjs";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { useWorkspace } from "./workspace";
+
 interface AddResult {
   added: string[];
   conflicts: string[];
@@ -194,6 +196,18 @@ export function useBibDoc(projectId: string, fileId: string | null): BibDoc {
 
 interface BibliographyContextValue extends BibDoc {
   centralFileId: string | null;
+  /** Which .bib file `addEntries`/`entries`/etc. above actually point at —
+   * the project's central one by default, or whichever file `setActiveFile`
+   * was last pointed at (e.g. the one selected in the Library tab's "Bib
+   * file to view" picker). A project with only one .bib file never
+   * diverges from `centralFileId`. */
+  activeFileId: string | null;
+  /** Switches which file is "active" for both reading (Library tab) and
+   * writing (paste/drop import there, and the editor's paste-to-cite flow —
+   * both go through `addEntries` above, so this is the one place that
+   * decides where a newly-cited reference actually lands). Pass the central
+   * file's id (or null) to go back to tracking it automatically. */
+  setActiveFile: (fileId: string | null) => void;
   /** Re-fetches which file is the project's central .bib (Settings'
    * `central_bib_path`) and reconnects to it — `useBibDoc`'s own effect
    * already tears down/reopens the Yjs connection whenever `centralFileId`
@@ -208,7 +222,11 @@ interface BibliographyContextValue extends BibDoc {
 const BibliographyContext = createContext<BibliographyContextValue | null>(null);
 
 export function BibliographyProvider({ projectId, children }: { projectId: string; children: ReactNode }) {
+  const { files } = useWorkspace();
   const [centralFileId, setCentralFileId] = useState<string | null>(null);
+  // null = "track the central file automatically"; set by setActiveFile
+  // when the user points at a different .bib file instead.
+  const [overrideFileId, setOverrideFileId] = useState<string | null>(null);
   // Guards against a stale response winning a race against a newer one (e.g.
   // projectId changes again before the first fetch resolves) without the
   // classic "mounted ref" pitfall: a ref toggled false in an effect cleanup
@@ -230,14 +248,38 @@ export function BibliographyProvider({ projectId, children }: { projectId: strin
 
   useEffect(() => {
     setCentralFileId(null);
+    setOverrideFileId(null);
     void refreshCentralFile();
   }, [projectId, refreshCentralFile]);
 
-  const doc = useBibDoc(projectId, centralFileId);
+  // If the overridden file gets deleted (or renamed away under a stale id —
+  // can't happen today, but deletion can), fall back to the central file
+  // rather than keep trying to open a collab connection to a file that's
+  // gone.
+  useEffect(() => {
+    if (overrideFileId && !files.some((f) => f.id === overrideFileId)) setOverrideFileId(null);
+  }, [overrideFileId, files]);
+
+  const activeFileId = overrideFileId ?? centralFileId;
+  const setActiveFile = useCallback(
+    (fileId: string | null) => {
+      setOverrideFileId(fileId === centralFileId ? null : fileId);
+    },
+    [centralFileId],
+  );
+
+  const doc = useBibDoc(projectId, activeFileId);
 
   return (
     <BibliographyContext.Provider
-      value={{ ...doc, centralFileId, loading: doc.loading || !centralFileId, refreshCentralFile }}
+      value={{
+        ...doc,
+        centralFileId,
+        activeFileId,
+        setActiveFile,
+        loading: doc.loading || !activeFileId,
+        refreshCentralFile,
+      }}
     >
       {children}
     </BibliographyContext.Provider>

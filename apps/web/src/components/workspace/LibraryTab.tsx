@@ -4,7 +4,7 @@ import { BookOpen, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 
-import { useBibDoc, useBibliography } from "../../lib/bibliography";
+import { useBibliography } from "../../lib/bibliography";
 import { findCiteKeyUsageAcrossProject, renameCiteKeyAcrossFiles } from "../../lib/citeKeyRename";
 import { useWorkspace } from "../../lib/workspace";
 import { Button } from "../ui/Button";
@@ -17,19 +17,24 @@ import { EntryForm } from "./EntryForm";
 import styles from "./LibraryTab.module.css";
 
 export function LibraryTab() {
-  const central = useBibliography();
-  const { addEntries, findNearDuplicate, findByKey } = central;
+  const {
+    addEntries,
+    findNearDuplicate,
+    findByKey,
+    entries,
+    loading,
+    updateEntry,
+    deleteEntry,
+    centralFileId,
+    activeFileId,
+    setActiveFile,
+  } = useBibliography();
   const { canWrite, projectId, files } = useWorkspace();
   const { show } = useToast();
   const [formEntry, setFormEntry] = useState<BibEntry | "new" | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
   const bibFiles = files.filter((f) => f.type === "bib");
-  const centralFile = bibFiles.find((f) => f.id === central.centralFileId) ?? null;
-  const [viewFileId, setViewFileId] = useState<string | null>(null);
-  const isCentral = viewFileId === null || viewFileId === central.centralFileId;
-  const otherDoc = useBibDoc(projectId, isCentral ? null : viewFileId);
-  const { entries, loading, updateEntry, deleteEntry } = isCentral ? central : otherDoc;
   const [dupModal, setDupModal] = useState<{
     existing: BibEntry;
     incoming: { key: string; fields: Record<string, string> };
@@ -116,8 +121,7 @@ export function LibraryTab() {
     }
     if (addedKeys.length > 0) {
       const alreadyHadSuffix = alreadyKnownKeys.length > 0 ? `, already had: ${alreadyKnownKeys.join(", ")}` : "";
-      const centralSuffix = isCentral ? "" : ` (added to ${centralFile?.path ?? "the central library"}, not the file you're viewing)`;
-      show(`Added reference${addedKeys.length === 1 ? "" : "s"}: ${addedKeys.join(", ")}${alreadyHadSuffix}.${centralSuffix}`);
+      show(`Added reference${addedKeys.length === 1 ? "" : "s"}: ${addedKeys.join(", ")}${alreadyHadSuffix}.`);
     } else if (alreadyKnownKeys.length > 0) {
       show(`Already in the library: ${alreadyKnownKeys.join(", ")} — nothing added.`, "error");
     }
@@ -170,20 +174,21 @@ export function LibraryTab() {
           {bibFiles.length > 1 && (
             <select
               className={styles.fileSelect}
-              value={viewFileId ?? central.centralFileId ?? ""}
-              onChange={(e) => setViewFileId(e.target.value)}
-              aria-label="Bib file to view"
+              value={activeFileId ?? ""}
+              onChange={(e) => setActiveFile(e.target.value)}
+              aria-label="Bib file to view and add references to"
             >
               {bibFiles.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.path}
-                  {f.id === central.centralFileId ? " (central)" : ""}
+                  {f.id === centralFileId ? " (central)" : ""}
                 </option>
               ))}
             </select>
           )}
           <span className={styles.hint}>
-            <Upload size={13} aria-hidden="true" /> Paste or drop a .bib file anywhere here to import it
+            <Upload size={13} aria-hidden="true" /> Paste or drop a .bib file anywhere here to import it into{" "}
+            {bibFiles.length > 1 ? "the file selected above" : "the library"}
           </span>
         </div>
         {canWrite && (
@@ -197,7 +202,7 @@ export function LibraryTab() {
       {formEntry && (
         <EntryForm
           initial={formEntry === "new" ? null : formEntry}
-          existingKeys={(formEntry === "new" ? central.entries : entries).map((e) => e.key)}
+          existingKeys={entries.map((e) => e.key)}
           onCancel={() => setFormEntry(null)}
           onSubmit={(next) => {
             if (formEntry === "new") {
