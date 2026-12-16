@@ -6,7 +6,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { bracketMatching, StreamLanguage } from "@codemirror/language";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { EditorState, Transaction } from "@codemirror/state";
+import { Compartment, EditorState, Transaction } from "@codemirror/state";
 import type { TransactionSpec } from "@codemirror/state";
 import { Decoration, EditorView, keymap, lineNumbers, tooltips } from "@codemirror/view";
 import { yCollab, ySyncFacet } from "y-codemirror.next";
@@ -497,6 +497,15 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
   const { show } = useToast();
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const providerRef = useRef<WebsocketProvider | null>(null);
+  const userRef = useRef(user);
+  userRef.current = user;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  // Stable across reconnects (a Compartment is just a slot key, not state
+  // itself) — lets the read-only toggle below reconfigure the existing
+  // EditorState in place instead of needing a fresh one.
+  const readOnlyCompartment = useRef(new Compartment()).current;
   // Drives the pointer-cursor affordance while Ctrl/Cmd is held (see
   // CodeMirrorEditor.module.css's .modifierHeld) — hints that clicking jumps
   // to the PDF (SyncTeX forward search), since otherwise there's no visual
@@ -959,6 +968,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       provider = new WebsocketProvider(data.ws_url, fileId, ydoc, {
         params: { token: data.token },
       });
+      providerRef.current = provider;
 
       // The collab token is deliberately short-lived (60s — "only needs to
       // live long enough to open the WS connection", see collab_api.py) but
@@ -1003,9 +1013,9 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       document.addEventListener("visibilitychange", handleVisibility);
       window.addEventListener("online", handleWake);
 
-      const { color, colorLight } = colorForUserId(user?.id ?? "anonymous");
+      const { color, colorLight } = colorForUserId(userRef.current?.id ?? "anonymous");
       provider.awareness.setLocalStateField("user", {
-        name: user?.display_name || "Anonymous",
+        name: userRef.current?.display_name || "Anonymous",
         color,
         colorLight,
       });
@@ -1013,19 +1023,19 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       const updatePresence = () => {
         // Keyed by color (deterministic per user id via colorForUserId), not
         // clientId — a real person can transiently show up under more than
-        // one Yjs clientId for the same tab right after a page load: this
-        // effect's own reconnect (its dependency array includes user?.id/
-        // user?.display_name/readOnly, which legitimately change shortly
-        // after mount as auth/membership info finishes loading) tears down
-        // the old WebsocketProvider and opens a new one with a fresh random
-        // clientId, and the old clientId's awareness entry only disappears
-        // once the server processes that socket's close — a few seconds,
-        // not instant. Rather than chase that reconnect out of the effect
-        // entirely, collapsing same-color entries here fixes the visible
-        // symptom directly: the same person's stale and live presence both
-        // hash to the same color, so only one avatar for them ever shows,
-        // the same "one person, one dot" outcome multi-tab usage from a
-        // single real user should have anyway.
+        // one Yjs clientId for the same tab right after a page load: a
+        // network-triggered reconnect (see handleWake above) opens a new
+        // WebsocketProvider with a fresh random clientId, and the old
+        // clientId's awareness entry only disappears once the server
+        // processes that socket's close — a few seconds, not instant.
+        // (This used to also happen on every auth/membership-settling
+        // reconnect right after mount — see the awareness- and read-only-
+        // sync effects below, split out specifically to stop that —  but
+        // collapsing same-color entries here is still worth keeping for the
+        // network-reconnect case.) The same person's stale and live
+        // presence both hash to the same color, so only one avatar for them
+        // ever shows, the same "one person, one dot" outcome multi-tab
+        // usage from a single real user should have anyway.
         const seen = new Map<string, PresenceUser>();
         provider!.awareness.getStates().forEach((state, clientId) => {
           if (clientId === ydoc!.clientID) return;
@@ -1125,7 +1135,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
             search({ top: true }),
             theme,
             EditorView.lineWrapping,
-            EditorState.readOnly.of(readOnly),
+            readOnlyCompartment.of(EditorState.readOnly.of(readOnlyRef.current)),
             // Native browser spell-checking (English, per the user's own
             // browser/OS dictionary — no bundled word list). Left on in
             // every editing mode, not just Polishing, since it's a passive
@@ -1369,8 +1379,8 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               }
               return;
             }
-            const authorId = user?.id ?? "anonymous";
-            const authorName = user?.display_name || "Anonymous";
+            const authorId = userRef.current?.id ?? "anonymous";
+            const authorName = userRef.current?.display_name || "Anonymous";
             // Snapshot once per dispatch (not per transaction): still-pending
             // insertions get actually deleted rather than double-tagged when
             // removed before anyone accepts them — see splitDeletionRange's
@@ -1489,10 +1499,49 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       viewRef.current?.destroy();
       viewRef.current = null;
       ytextRef.current = null;
+      providerRef.current = null;
       provider?.destroy();
       ydoc?.destroy();
     };
-  }, [projectId, fileId, readOnly, user?.id, user?.display_name]);
+    // Deliberately just [projectId, fileId] — not readOnly/user?.id/
+    // user?.display_name. Those legitimately change shortly after mount, as
+    // auth/membership info finishes loading, and including them here used
+    // to tear down this whole WebsocketProvider (destroying a socket that
+    // can still be mid-CONNECTING) and open a new one just to reflect them.
+    // Chrome/Firefox silently tolerate closing a CONNECTING socket; Safari
+    // surfaces it as a loud "WebSocket is closed before the connection is
+    // established" error and, per a production report, the document could
+    // fail to load there at all. Neither value actually needs a fresh
+    // socket: the two effects below update the live connection in place
+    // instead (awareness field, read-only Compartment reconfigure).
+  }, [projectId, fileId]);
+
+  // Rebroadcasts this client's own presence (name/color) over the existing
+  // connection whenever it changes — see the comment on the connection
+  // effect above for why this is split out rather than folded into its
+  // dependency array. `providerRef` may still be null here if `user`
+  // changes while the token fetch above is in flight; that's fine, the
+  // connection effect itself reads `userRef.current` (already up to date
+  // by the time it actually sets the field) for the initial value.
+  useEffect(() => {
+    const provider = providerRef.current;
+    if (!provider) return;
+    const { color, colorLight } = colorForUserId(user?.id ?? "anonymous");
+    provider.awareness.setLocalStateField("user", {
+      name: user?.display_name || "Anonymous",
+      color,
+      colorLight,
+    });
+  }, [user?.id, user?.display_name]);
+
+  // Reconfigures the read-only extension in place via its Compartment
+  // instead of needing a fresh EditorState (and thus a fresh connection —
+  // see the comment on the connection effect above).
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(readOnly)),
+    });
+  }, [readOnly, readOnlyCompartment]);
 
   // Applies a pending "jump to this line" request (from clicking in the PDF)
   // once the editor view is ready. Depends on `loading` too so a jump that
