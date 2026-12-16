@@ -6,6 +6,77 @@
   background: var(--bg-surface);
 }
 
+.rootDesktop {
+  width: 240px;
+  flex-shrink: 0;
+}
+
+.header {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.collapseButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  border-radius: var(--radius-sm);
+}
+
+.collapseButton:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.rail {
+  height: 100%;
+  width: 44px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-top: 2px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.railTabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  width: 100%;
+  align-items: center;
+}
+
+.railButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  border-radius: var(--radius-sm);
+}
+
+.railButton:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
 .content {
   flex: 1;
   min-height: 0;
