@@ -128,6 +128,7 @@ export const PdfViewer = forwardRef<
   const docRef = useRef<PDFDocumentProxy | null>(null);
   const pagesRef = useRef<PDFPageProxy[]>([]);
   const pageWrapsRef = useRef<HTMLDivElement[]>([]);
+  const canvasesRef = useRef<HTMLCanvasElement[]>([]);
   const baseScaleRef = useRef(1);
   const currentScaleRef = useRef(1);
   const renderTokenRef = useRef(0);
@@ -149,6 +150,7 @@ export const PdfViewer = forwardRef<
 
     container.innerHTML = "";
     pageWrapsRef.current = [];
+    canvasesRef.current = [];
     currentScaleRef.current = scale;
 
     for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
@@ -214,7 +216,77 @@ export const PdfViewer = forwardRef<
       pageWrap.appendChild(canvas);
       container.appendChild(pageWrap);
       pageWrapsRef.current[pageNum - 1] = pageWrap;
+      canvasesRef.current[pageNum - 1] = canvas;
 
+      await page.render({
+        canvas,
+        canvasContext: context,
+        viewport,
+        transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined,
+      }).promise;
+      if (renderTokenRef.current !== token) return;
+    }
+  }, []);
+
+  /** Re-renders at a new scale without ever tearing the container down —
+   * `renderAllPages` above clears `innerHTML` and rebuilds every page from
+   * scratch, which zeroes `scrollTop` for the whole (potentially multi-
+   * second, for a long document) duration of the rebuild: the exact "zoom
+   * always flashes back to page 1" symptom. Zooming never changes the page
+   * count, only the render scale, so the existing page wraps/canvases can
+   * be resized and re-rasterized in place instead.
+   *
+   * Two passes, deliberately not interleaved:
+   *  1. Layout — resize every page wrap/canvas's CSS box to the new scale
+   *     and correct `scrollTop` for the new (taller/shorter) document, all
+   *     synchronously, before any `await`. The container's scrollable
+   *     height is already final after this pass, so the position is fixed
+   *     once, with no flash, no matter how long pass 2 below takes.
+   *  2. Pixel redraw — re-rasterize each canvas's backing buffer at the new
+   *     scale, page by page, in the background. Deliberately leaves a
+   *     canvas's old bitmap in place (just CSS-stretched to its new box,
+   *     same as scaling an image) until this pass reaches it, rather than
+   *     clearing it upfront — so a page not yet redrawn looks softened at
+   *     the previous resolution, not blank or jumped elsewhere.
+   */
+  const rerenderPagesAtScale = useCallback(async (scale: number) => {
+    const container = containerRef.current;
+    const doc = docRef.current;
+    if (!container || !doc) return;
+    const token = ++renderTokenRef.current;
+
+    const maxScrollBefore = container.scrollHeight - container.clientHeight;
+    const scrollFraction = maxScrollBefore > 0 ? container.scrollTop / maxScrollBefore : 0;
+
+    const viewports: Array<ReturnType<PDFPageProxy["getViewport"]>> = [];
+    for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
+      const page = pagesRef.current[pageNum - 1];
+      const viewport = page.getViewport({ scale });
+      viewports[pageNum - 1] = viewport;
+      const pageWrap = pageWrapsRef.current[pageNum - 1];
+      const canvas = canvasesRef.current[pageNum - 1];
+      if (!pageWrap || !canvas) continue;
+      pageWrap.style.width = `${viewport.width}px`;
+      pageWrap.style.height = `${viewport.height}px`;
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
+    }
+    currentScaleRef.current = scale;
+
+    const maxScrollAfter = container.scrollHeight - container.clientHeight;
+    if (maxScrollAfter > 0) container.scrollTop = scrollFraction * maxScrollAfter;
+
+    const outputScale = window.devicePixelRatio || 1;
+    for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
+      if (renderTokenRef.current !== token) return;
+      const page = pagesRef.current[pageNum - 1];
+      const canvas = canvasesRef.current[pageNum - 1];
+      const viewport = viewports[pageNum - 1];
+      const context = canvas?.getContext("2d");
+      if (!canvas || !context) continue;
+
+      canvas.width = Math.floor(viewport.width * outputScale);
+      canvas.height = Math.floor(viewport.height * outputScale);
       await page.render({
         canvas,
         canvasContext: context,
@@ -286,43 +358,22 @@ export const PdfViewer = forwardRef<
     zoomChangeCount.current += 1;
     if (zoomChangeCount.current === 1) return; // skip the initial mount; the load effect already rendered at zoom=1
     if (!docRef.current) return;
-    const container = containerRef.current;
 
     // Debounced, not run on every tick: a continuous zoom gesture (Ctrl/Cmd
-    // +scroll, trackpad pinch) fires many rapid `zoom` changes, and each
-    // tick's own render clears and rebuilds the container (see the comment
-    // on the scroll-tracking effect below). With no debounce, a still-
-    // in-flight render from an earlier tick can have *just* cleared the
-    // container when a later tick's effect runs its "capture scroll
-    // fraction" step — reading a transiently ~0-height container and
-    // capturing a near-zero fraction, which the later tick then faithfully
-    // restores, landing the view at the top (reported as "zooming always
-    // goes back to page 1"). Waiting for the gesture to settle means only
-    // one capture-render-restore cycle ever runs per zoom, against a DOM
-    // that isn't mid-rebuild.
+    // +scroll, trackpad pinch) fires many rapid `zoom` changes, and firing a
+    // full resize+redraw pass per tick would mean each one cancels the last
+    // mid-flight for no visible benefit — waiting for the gesture to settle
+    // means only one pass runs per zoom. `rerenderPagesAtScale` itself fixes
+    // the scroll position synchronously before any pixel work, so unlike
+    // before there's no flash to page 1 to avoid here either way.
     const timer = setTimeout(() => {
-      // Capture scroll position as a *fraction* of total scrollable height,
-      // not "which page" — zooming never changes the page count or content,
-      // just the uniform render scale, so the same fraction lands back at
-      // the same point in the document once the new (taller/shorter)
-      // content is in place. Restoring by page (like the reload/recompile
-      // path below, where the page count genuinely can change) would still
-      // work but loses position *within* the page the user was looking at.
-      const maxScrollBefore = container ? container.scrollHeight - container.clientHeight : 0;
-      const scrollFraction = container && maxScrollBefore > 0 ? container.scrollTop / maxScrollBefore : 0;
       restoringScrollRef.current = true;
-      void renderAllPages(baseScaleRef.current * zoom)
-        .then(() => {
-          if (!container) return;
-          const maxScrollAfter = container.scrollHeight - container.clientHeight;
-          if (maxScrollAfter > 0) container.scrollTop = scrollFraction * maxScrollAfter;
-        })
-        .finally(() => {
-          restoringScrollRef.current = false;
-        });
+      void rerenderPagesAtScale(baseScaleRef.current * zoom).finally(() => {
+        restoringScrollRef.current = false;
+      });
     }, 120);
     return () => clearTimeout(timer);
-  }, [zoom, renderAllPages]);
+  }, [zoom, rerenderPagesAtScale]);
 
   // Tracks which page the viewer is scrolled to so the next load (a
   // recompile or a browser reload) can restore it — see readStoredPage
